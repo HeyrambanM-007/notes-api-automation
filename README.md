@@ -1,1 +1,1 @@
-# notes-api-automation
+# Testing automated CI pipeline.
