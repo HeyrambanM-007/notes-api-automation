@@ -15,7 +15,11 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install --no-cache-dir -r requirements.txt
-      - run: pytest
+      - name: Run pytest
+        env:
+          PYTHONPATH: .
+        run: python -m pytest
+
       - uses: hashicorp/setup-terraform@v3
       - working-directory: terraform
         run: |
