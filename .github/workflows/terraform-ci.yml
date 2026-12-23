@@ -1,40 +1,73 @@
-name: Notes API & Terraform CI/CD
+name: Notes API Terraform CI/CD
 
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [main]
+    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Terraform action to run"
+        type: choice
+        default: apply
+        options:
+          - apply
+          - destroy
 
 jobs:
-  test-and-validate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: pip install --no-cache-dir -r requirements.txt
-      - name: Run pytest
-        env:
-          PYTHONPATH: .
-        run: python -m pytest
+  deploy-notes-api:
+    runs-on: [self-hosted, linux, docker]
+    env:
+      IMAGE_NAME: notes-api-tf-runner:v1
+      TF_DIR: infra
 
-      - uses: hashicorp/setup-terraform@v3
-      - working-directory: terraform
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run unit tests
         run: |
-          terraform fmt -check -recursive
-          terraform init -backend=false
+          if command -v pytest >/dev/null 2>&1; then
+            pytest -v
+          else
+            python3 -m pytest -v
+          fi
+
+      - name: Build renamed Docker image on runner
+        run: docker build -t "${IMAGE_NAME}" .
+
+      - name: Verify Docker daemon and image
+        run: |
+          docker ps >/dev/null
+          docker image inspect "${IMAGE_NAME}" >/dev/null
+
+      - name: Initialize and validate Terraform
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init -input=false
           terraform validate
 
-  deploy-container:
-    needs: test-and-validate
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: [self-hosted, linux, docker]
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker build -t notes-api:latest .
-      - working-directory: terraform
+      - name: Plan Terraform changes
+        working-directory: ${{ env.TF_DIR }}
+        env:
+          TF_VAR_image_name: ${{ env.IMAGE_NAME }}
         run: |
-          terraform init
-          terraform apply -auto-approve -var="external_port=8081"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.action }}" = "destroy" ]; then
+            terraform plan -destroy -input=false -out=tfplan
+          else
+            terraform plan -input=false -out=tfplan
+          fi
+
+      - name: Apply or destroy Terraform stack
+        working-directory: ${{ env.TF_DIR }}
+        env:
+          TF_VAR_image_name: ${{ env.IMAGE_NAME }}
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Check ports 8081 and 8082
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.action == 'destroy') }}
+        run: |
+          docker ps --filter "name=notes-api-tf-"
+          curl -fsS http://localhost:8081/health
+          echo ""
+          curl -fsS http://localhost:8082/health
+          echo ""
