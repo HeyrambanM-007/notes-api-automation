@@ -1,73 +1,65 @@
-name: Notes API Terraform CI/CD
+name: Notes API Terraform CI
 
 on:
   push:
     branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
   workflow_dispatch:
-    inputs:
-      action:
-        description: "Terraform action to run"
-        type: choice
-        default: apply
-        options:
-          - apply
-          - destroy
 
 jobs:
-  deploy-notes-api:
-    runs-on: [self-hosted, linux, docker]
+  test-build-and-plan:
+    runs-on: ubuntu-latest
     env:
-      IMAGE_NAME: notes-api-tf-runner:v1
+      IMAGE_REPO: notes-api-tf-ci
       TF_DIR: infra
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        run: pip install --no-cache-dir -r requirements.txt
+
       - name: Run unit tests
-        run: |
-          if command -v pytest >/dev/null 2>&1; then
-            pytest -v
-          else
-            python3 -m pytest -v
-          fi
+        run: pytest -v
 
-      - name: Build renamed Docker image on runner
-        run: docker build -t "${IMAGE_NAME}" .
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
-      - name: Verify Docker daemon and image
-        run: |
-          docker ps >/dev/null
-          docker image inspect "${IMAGE_NAME}" >/dev/null
+      - name: Log in to Docker Hub
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Initialize and validate Terraform
+      - name: Build and push renamed image
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_REPO }}:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_REPO }}:${{ github.sha }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform init and validate
         working-directory: ${{ env.TF_DIR }}
         run: |
           terraform init -input=false
           terraform validate
 
-      - name: Plan Terraform changes
+      - name: Terraform plan
         working-directory: ${{ env.TF_DIR }}
         env:
-          TF_VAR_image_name: ${{ env.IMAGE_NAME }}
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.action }}" = "destroy" ]; then
-            terraform plan -destroy -input=false -out=tfplan
-          else
-            terraform plan -input=false -out=tfplan
-          fi
-
-      - name: Apply or destroy Terraform stack
-        working-directory: ${{ env.TF_DIR }}
-        env:
-          TF_VAR_image_name: ${{ env.IMAGE_NAME }}
-        run: terraform apply -input=false -auto-approve tfplan
-
-      - name: Check ports 8081 and 8082
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.action == 'destroy') }}
-        run: |
-          docker ps --filter "name=notes-api-tf-"
-          curl -fsS http://localhost:8081/health
-          echo ""
-          curl -fsS http://localhost:8082/health
-          echo ""
+          TF_VAR_image_name: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_REPO }}:latest
+        run: terraform plan -input=false
