@@ -36,3 +36,4 @@ resource "docker_container" "notes_api" {
 output "notes_api_url" {
   value = "http://localhost:5000"
 }
+curl -i http://localhost:8081/
